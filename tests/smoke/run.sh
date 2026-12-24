@@ -37,7 +37,9 @@ pass() { printf '  ok    %s\n' "$1"; }
 fail() { printf '  FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 section() { printf '\n%s\n' "$1"; }
 
-wp() { $WP "$@"; }
+# `command` matters: when WP is "wp --path=...", a bare $WP would resolve to
+# this very function and recurse until the machine runs out of memory.
+wp() { command $WP "$@"; }
 
 # Fetch a URL into $body, echo the HTTP status.
 fetch() {

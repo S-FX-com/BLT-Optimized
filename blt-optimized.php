@@ -11,6 +11,8 @@
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       blt-optimized
+ * Domain Path:       /languages
+ * Update URI:        https://github.com/S-FX-com/BLT-Optimized
  *
  * @package BLT_Optimized
  */
@@ -152,14 +154,46 @@ spl_autoload_register(
 );
 
 /**
+ * Whether this request could need the update checker.
+ *
+ * Everything except an anonymous visitor's page view: wp-admin, WP-Cron (where
+ * scheduled checks and automatic updates run), WP-CLI, any logged-in request,
+ * and any non-GET request — remote management tools (MainWP, ManageWP and the
+ * like) read the list of available updates over a POST to the front end.
+ *
+ * A visitor's page view never installs or lists updates, so it skips the
+ * library (some twenty files) and the settings read that goes with it.
+ *
+ * @return bool
+ */
+function blt_optimized_needs_updater() {
+	if ( is_admin() || ( defined( 'WP_CLI' ) && WP_CLI ) || ( defined( 'DOING_CRON' ) && DOING_CRON ) ) {
+		return true;
+	}
+
+	$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( (string) $_SERVER['REQUEST_METHOD'] ) : 'GET';
+	if ( 'GET' !== $method && 'HEAD' !== $method ) {
+		return true;
+	}
+
+	foreach ( array_keys( $_COOKIE ) as $blt_optimized_cookie ) {
+		if ( 0 === strpos( (string) $blt_optimized_cookie, 'wordpress_logged_in_' ) ) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
  * Plugin update checker (YahnisElsts/plugin-update-checker, v5.x).
  *
- * The library is vendored into plugin-update-checker/ at build time — see
- * plugin-update-checker/README-VENDOR.md. The require is guarded so the
- * plugin functions identically when the library has not been vendored yet
- * (e.g. a development checkout).
+ * The library is committed under plugin-update-checker/ (see VENDORED.md
+ * there). The require stays guarded so a damaged install degrades to "no
+ * update checks" instead of a fatal error; BLT_Optimized_Admin shows a notice
+ * when that happens.
  */
-if ( file_exists( BLT_OPTIMIZED_DIR . 'plugin-update-checker/plugin-update-checker.php' ) ) {
+if ( blt_optimized_needs_updater() && file_exists( BLT_OPTIMIZED_DIR . 'plugin-update-checker/plugin-update-checker.php' ) ) {
 	require_once BLT_OPTIMIZED_DIR . 'plugin-update-checker/plugin-update-checker.php';
 
 	// The 4th argument is the check period in hours. It must be 24 (the family
@@ -173,11 +207,35 @@ if ( file_exists( BLT_OPTIMIZED_DIR . 'plugin-update-checker/plugin-update-check
 	);
 	$blt_optimized_update_checker->setBranch( 'main' );
 
-	// Without this, PUC installs GitHub's auto-generated source archive for the
-	// release tag instead of the release.yml-built zip — which never contains
-	// this vendored plugin-update-checker/ directory (it's .gitignore'd), so the
-	// very first auto-update would silently disable all future update checks.
-	$blt_optimized_update_checker->getVcsApi()->enableReleaseAssets( '/\.zip$/' );
+	// Only the zip built by the release workflow is installable. GitHub's own
+	// source archives (for a release, a tag or the branch) never contain this
+	// vendored plugin-update-checker/ directory (it is .gitignore'd), so a site
+	// that installed one would silently stop receiving updates. Two guards:
+	//
+	// 1. Release assets are REQUIRED, not preferred: a release without the
+	//    built zip is ignored instead of falling back to its source archive.
+	// 2. The "latest tag" and "branch head" fallbacks are removed, so a release
+	//    lookup that fails (rate limit, outage, a release still being built)
+	//    means "no update this time", never "install a source archive".
+	//
+	// The constant is read from the API object itself, so this keeps working
+	// whichever v5.x minor of the library is vendored (its namespace carries
+	// the minor version).
+	$blt_optimized_vcs_api = $blt_optimized_update_checker->getVcsApi();
+	$blt_optimized_vcs_api->enableReleaseAssets(
+		'/^blt-optimized-\d+\.\d+\.\d+\.zip$/',
+		$blt_optimized_vcs_api::REQUIRE_RELEASE_ASSETS
+	);
+	add_filter(
+		'puc_vcs_update_detection_strategies-blt-optimized',
+		static function ( $strategies ) {
+			if ( ! is_array( $strategies ) ) {
+				return $strategies;
+			}
+			unset( $strategies['latest_tag'], $strategies['branch'] );
+			return $strategies;
+		}
+	);
 
 	// If the repository stays private, supply a token via wp-config.php:
 	// define( 'BLT_OPTIMIZED_GITHUB_TOKEN', '...' );
@@ -241,6 +299,41 @@ final class BLT_Optimized {
 	const SCANS_TABLE     = 'blt_optimized_scans';
 	const AUDIT_TABLE     = 'blt_optimized_audit_log';
 	const OPTION_SETTINGS = 'blt_optimized_settings';
+
+	/**
+	 * Option recording which plugin version last installed this site's
+	 * tables, options and schedules. Autoloaded: it is compared on every
+	 * request (see maybe_upgrade()).
+	 */
+	const OPTION_DB_VERSION = 'blt_optimized_db_version';
+
+	/**
+	 * Feature modules that run outside the performance scan.
+	 *
+	 * Each is a class of static methods implementing the module contract:
+	 *
+	 *   boot()       Called on every request, front end included, from the
+	 *                constructor. Must be cheap: read at most one autoloaded
+	 *                option and register hooks only for what is switched on.
+	 *                With the feature off it must register nothing that can
+	 *                change a page.
+	 *   install()    Called on activation and after every update, once per
+	 *                site (see install()). Creates tables with dbDelta, seeds
+	 *                options, schedules cron events. Must be idempotent.
+	 *   deactivate() Called on plugin deactivation. Clears scheduled events
+	 *                and undoes anything that must not outlive the plugin
+	 *                being switched off. Keeps data.
+	 *   tables()     Unprefixed names of the custom tables the module owns,
+	 *                so uninstall.php and the smoke test can find them.
+	 *
+	 * The class file itself is parsed on every request, so it stays small: a
+	 * module keeps its heavy code in other classes and loads them on demand.
+	 */
+	const MODULES = array(
+		'BLT_Optimized_Alerts',
+		'BLT_Optimized_Monitor',
+		'BLT_Optimized_Cloudflare',
+	);
 
 	/**
 	 * Singleton instance.
@@ -328,8 +421,28 @@ final class BLT_Optimized {
 		add_action( 'blt_optimized_scan_tick_event', array( $this->scanner, 'background_tick' ) );
 		add_action( 'update_option_' . self::OPTION_SETTINGS, array( $this, 'reschedule_scan' ), 10, 2 );
 		add_action( 'update_option_' . self::OPTION_SETTINGS, array( $this, 'maybe_setup_images' ), 10, 2 );
+		// The first save on a site that has no settings row yet (a multisite
+		// subsite the plugin was never activated on directly) is an add, not
+		// an update, and must reschedule and set up the image module too.
+		add_action( 'add_option_' . self::OPTION_SETTINGS, array( $this, 'settings_added' ), 10, 2 );
 
 		$this->boot_images();
+
+		foreach ( self::MODULES as $module ) {
+			call_user_func( array( $module, 'boot' ) );
+		}
+	}
+
+	/**
+	 * Settings were saved for the first time on this site.
+	 *
+	 * @param string $option Option name.
+	 * @param mixed  $value  New settings.
+	 * @return void
+	 */
+	public function settings_added( $option, $value ) {
+		$this->reschedule_scan( array(), $value );
+		$this->maybe_setup_images( array(), $value );
 	}
 
 	/**
@@ -467,6 +580,35 @@ final class BLT_Optimized {
 	}
 
 	/**
+	 * Every custom table the plugin can create on this site, with the site's
+	 * prefix. The image module's log table is listed whether or not the
+	 * module was ever enabled; callers must cope with a table that does not
+	 * exist.
+	 *
+	 * @param bool $optional Include tables that only exist once an optional
+	 *                       module has been switched on.
+	 * @return string[]
+	 */
+	public static function tables( $optional = false ) {
+		global $wpdb;
+
+		$tables = array( self::SCANS_TABLE, self::AUDIT_TABLE );
+		foreach ( self::MODULES as $module ) {
+			$tables = array_merge( $tables, (array) call_user_func( array( $module, 'tables' ) ) );
+		}
+		if ( $optional ) {
+			$tables[] = 'blt_optimizer_log';
+		}
+
+		return array_map(
+			static function ( $table ) use ( $wpdb ) {
+				return $wpdb->prefix . $table;
+			},
+			array_values( array_unique( $tables ) )
+		);
+	}
+
+	/**
 	 * Plugin settings merged with defaults.
 	 *
 	 * @return array
@@ -490,9 +632,44 @@ final class BLT_Optimized {
 	}
 
 	/**
-	 * Activation: create tables, defaults, schedule.
+	 * Activation: install on this site, or on every site of the network when
+	 * the plugin is network-activated.
+	 *
+	 * @param bool $network_wide Whether the plugin is being network-activated.
+	 * @return void
 	 */
-	public static function activate() {
+	public static function activate( $network_wide = false ) {
+		if ( is_multisite() && $network_wide ) {
+			// Sites beyond this batch (and sites created later) install
+			// themselves on their first request, through maybe_upgrade().
+			$site_ids = get_sites(
+				array(
+					'fields' => 'ids',
+					'number' => 200,
+				)
+			);
+			foreach ( $site_ids as $site_id ) {
+				switch_to_blog( (int) $site_id );
+				self::install();
+				restore_current_blog();
+			}
+			return;
+		}
+
+		self::install();
+	}
+
+	/**
+	 * Create or update everything the plugin stores on the current site:
+	 * tables, default options and schedules. Idempotent.
+	 *
+	 * Runs on activation and, because WordPress does not fire the activation
+	 * hook when a plugin is updated, again from maybe_upgrade() the first time
+	 * a new version handles a request on this site.
+	 *
+	 * @return void
+	 */
+	public static function install() {
 		global $wpdb;
 
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -535,7 +712,6 @@ final class BLT_Optimized {
 		);
 
 		add_option( self::OPTION_SETTINGS, self::get_settings() );
-		add_option( 'blt_optimized_db_version', BLT_OPTIMIZED_VERSION );
 
 		// If the image module is already enabled (e.g. re-activation after a
 		// previous toggle), ensure its storage exists. When off, nothing image
@@ -545,6 +721,41 @@ final class BLT_Optimized {
 		}
 
 		self::schedule_scan_event( self::get_settings() );
+
+		foreach ( self::MODULES as $module ) {
+			call_user_func( array( $module, 'install' ) );
+		}
+
+		update_option( self::OPTION_DB_VERSION, BLT_OPTIMIZED_VERSION, true );
+	}
+
+	/**
+	 * Install on this site when it has never been installed here, or was last
+	 * installed by a different version of the plugin.
+	 *
+	 * Covers the two cases the activation hook misses: an update (WordPress
+	 * swaps the files without firing it) and a multisite subsite the plugin
+	 * was network-activated before it existed. On every other request this is
+	 * one comparison against an autoloaded option.
+	 *
+	 * @return void
+	 */
+	public static function maybe_upgrade() {
+		if ( BLT_OPTIMIZED_VERSION === get_option( self::OPTION_DB_VERSION ) ) {
+			return;
+		}
+
+		// Several requests can arrive at once right after an update. Only one
+		// needs to do the work; install() is idempotent, so the lock is an
+		// economy, not a correctness requirement, and it expires by itself.
+		if ( get_transient( 'blt_optimized_installing' ) ) {
+			return;
+		}
+		set_transient( 'blt_optimized_installing', 1, MINUTE_IN_SECONDS );
+
+		self::install();
+
+		delete_transient( 'blt_optimized_installing' );
 	}
 
 	/**
@@ -559,6 +770,10 @@ final class BLT_Optimized {
 			// Image module bulk queue.
 			as_unschedule_all_actions( 'blt_optimizer_process_batch' );
 			as_unschedule_all_actions( 'blt_optimizer_process_single' );
+		}
+
+		foreach ( self::MODULES as $module ) {
+			call_user_func( array( $module, 'deactivate' ) );
 		}
 	}
 
@@ -609,3 +824,7 @@ function blt_optimized_cron_schedules( $schedules ) {
 add_filter( 'cron_schedules', 'blt_optimized_cron_schedules' );
 
 add_action( 'plugins_loaded', array( 'BLT_Optimized', 'instance' ) );
+
+// After the modules exist (they are booted from the constructor at
+// plugins_loaded priority 10) and before anything can use what they install.
+add_action( 'plugins_loaded', array( 'BLT_Optimized', 'maybe_upgrade' ), 11 );

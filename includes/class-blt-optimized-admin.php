@@ -31,6 +31,27 @@ class BLT_Optimized_Admin {
 	public $perf;
 
 	/**
+	 * Monitoring screen (sampled slow queries and requests, alerts).
+	 *
+	 * @var BLT_Optimized_Monitor_Admin
+	 */
+	public $monitor;
+
+	/**
+	 * Plugins screen (what each plugin costs).
+	 *
+	 * @var BLT_Optimized_Plugins_Admin
+	 */
+	public $plugins;
+
+	/**
+	 * Cloudflare screen (zone connection, cache, edge settings).
+	 *
+	 * @var BLT_Optimized_Cloudflare_Admin
+	 */
+	public $cloudflare;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param BLT_Optimized $plugin Plugin core.
@@ -39,11 +60,16 @@ class BLT_Optimized_Admin {
 		$this->plugin = $plugin;
 		$this->perf   = new BLT_Optimized_Perf_Admin( $plugin, $this );
 
+		$this->monitor    = new BLT_Optimized_Monitor_Admin( $plugin, $this );
+		$this->plugins    = new BLT_Optimized_Plugins_Admin( $plugin, $this );
+		$this->cloudflare = new BLT_Optimized_Cloudflare_Admin( $plugin, $this );
+
 		add_action( 'admin_menu', array( $this, 'register_menu' ) );
 		add_action( 'admin_init', array( $this, 'register_settings' ) );
 		add_action( 'admin_init', array( $this, 'maybe_dismiss_images_hint' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_assets' ) );
 		add_action( 'admin_notices', array( $this, 'render_images_hint' ) );
+		add_action( 'admin_notices', array( $this, 'render_updater_missing_notice' ) );
 
 		$ajax = array(
 			'scan_start'      => 'ajax_scan_start',
@@ -69,20 +95,25 @@ class BLT_Optimized_Admin {
 	/* ------------------------------------------------------------------ */
 
 	/**
-	 * The plugin's pages, in tab order: slug => [ label, renderer method ].
+	 * The plugin's pages, in tab order: slug => [ label, renderer callable ].
+	 *
+	 * Keep the order in step with nav_tabs().
 	 *
 	 * @return array
 	 */
 	private function pages() {
 		return array(
-			'blt-optimized'          => array( __( 'Performance Scan', 'blt-optimized' ), 'render_perf_page' ),
-			'blt-optimized-profiler' => array( __( 'Page Profiler', 'blt-optimized' ), 'render_profiler_page' ),
-			'blt-optimized-tweaks'   => array( __( 'Speed Tweaks', 'blt-optimized' ), 'render_tweaks_page' ),
-			'blt-optimized-disk'     => array( __( 'Disk Usage', 'blt-optimized' ), 'render_scan_page' ),
-			'blt-optimized-cleanup'  => array( __( 'Database Cleanup', 'blt-optimized' ), 'render_cleanup_page' ),
-			'blt-optimized-db'       => array( __( 'DB Optimization', 'blt-optimized' ), 'render_db_page' ),
-			'blt-optimized-audit'    => array( __( 'Audit Log', 'blt-optimized' ), 'render_audit_page' ),
-			'blt-optimized-settings' => array( __( 'Settings', 'blt-optimized' ), 'render_settings_page' ),
+			'blt-optimized'                      => array( __( 'Performance Scan', 'blt-optimized' ), array( $this, 'render_perf_page' ) ),
+			'blt-optimized-profiler'             => array( __( 'Page Profiler', 'blt-optimized' ), array( $this, 'render_profiler_page' ) ),
+			BLT_Optimized_Monitor_Admin::SLUG    => array( BLT_Optimized_Monitor_Admin::label(), array( $this->monitor, 'render_page' ) ),
+			'blt-optimized-tweaks'               => array( __( 'Speed Tweaks', 'blt-optimized' ), array( $this, 'render_tweaks_page' ) ),
+			BLT_Optimized_Plugins_Admin::SLUG    => array( BLT_Optimized_Plugins_Admin::label(), array( $this->plugins, 'render_page' ) ),
+			BLT_Optimized_Cloudflare_Admin::SLUG => array( BLT_Optimized_Cloudflare_Admin::label(), array( $this->cloudflare, 'render_page' ) ),
+			'blt-optimized-disk'                 => array( __( 'Disk Usage', 'blt-optimized' ), array( $this, 'render_scan_page' ) ),
+			'blt-optimized-cleanup'              => array( __( 'Database Cleanup', 'blt-optimized' ), array( $this, 'render_cleanup_page' ) ),
+			'blt-optimized-db'                   => array( __( 'DB Optimization', 'blt-optimized' ), array( $this, 'render_db_page' ) ),
+			'blt-optimized-audit'                => array( __( 'Audit Log', 'blt-optimized' ), array( $this, 'render_audit_page' ) ),
+			'blt-optimized-settings'             => array( __( 'Settings', 'blt-optimized' ), array( $this, 'render_settings_page' ) ),
 		);
 	}
 
@@ -121,7 +152,7 @@ class BLT_Optimized_Admin {
 			add_action( 'admin_head', array( $this, 'print_menu_icon_style' ) );
 
 			foreach ( $pages as $slug => $page ) {
-				add_submenu_page( 'blt-optimized', $page[0], $page[0], self::CAPABILITY, $slug, array( $this, $page[1] ) );
+				add_submenu_page( 'blt-optimized', $page[0], $page[0], self::CAPABILITY, $slug, $page[1] );
 			}
 		}
 
@@ -142,7 +173,7 @@ class BLT_Optimized_Admin {
 					if ( 'blt-optimized' === $slug ) {
 						continue;
 					}
-					add_submenu_page( '', $page[0], $page[0], self::CAPABILITY, $slug, array( $this, $page[1] ) );
+					add_submenu_page( '', $page[0], $page[0], self::CAPABILITY, $slug, $page[1] );
 				}
 			}
 		}
@@ -170,14 +201,17 @@ class BLT_Optimized_Admin {
 	 */
 	public static function nav_tabs() {
 		$tabs = array(
-			'blt-optimized'          => __( 'Performance Scan', 'blt-optimized' ),
-			'blt-optimized-profiler' => __( 'Page Profiler', 'blt-optimized' ),
-			'blt-optimized-tweaks'   => __( 'Speed Tweaks', 'blt-optimized' ),
-			'blt-optimized-disk'     => __( 'Disk Usage', 'blt-optimized' ),
-			'blt-optimized-cleanup'  => __( 'Database Cleanup', 'blt-optimized' ),
-			'blt-optimized-db'       => __( 'DB Optimization', 'blt-optimized' ),
-			'blt-optimized-audit'    => __( 'Audit Log', 'blt-optimized' ),
-			'blt-optimized-settings' => __( 'Settings', 'blt-optimized' ),
+			'blt-optimized'                      => __( 'Performance Scan', 'blt-optimized' ),
+			'blt-optimized-profiler'             => __( 'Page Profiler', 'blt-optimized' ),
+			BLT_Optimized_Monitor_Admin::SLUG    => BLT_Optimized_Monitor_Admin::label(),
+			'blt-optimized-tweaks'               => __( 'Speed Tweaks', 'blt-optimized' ),
+			BLT_Optimized_Plugins_Admin::SLUG    => BLT_Optimized_Plugins_Admin::label(),
+			BLT_Optimized_Cloudflare_Admin::SLUG => BLT_Optimized_Cloudflare_Admin::label(),
+			'blt-optimized-disk'                 => __( 'Disk Usage', 'blt-optimized' ),
+			'blt-optimized-cleanup'              => __( 'Database Cleanup', 'blt-optimized' ),
+			'blt-optimized-db'                   => __( 'DB Optimization', 'blt-optimized' ),
+			'blt-optimized-audit'                => __( 'Audit Log', 'blt-optimized' ),
+			'blt-optimized-settings'             => __( 'Settings', 'blt-optimized' ),
 		);
 
 		/**
@@ -222,6 +256,38 @@ class BLT_Optimized_Admin {
 	/* ------------------------------------------------------------------ */
 	/* Image module discoverability                                        */
 	/* ------------------------------------------------------------------ */
+
+	/**
+	 * Warn when the bundled update checker is missing.
+	 *
+	 * Without it the plugin still works but never learns about a new release,
+	 * so a site can sit on an old version indefinitely with no sign anything
+	 * is wrong. It goes missing when the plugin was installed from GitHub's
+	 * "Source code" archive of a release older than 1.4, or from an
+	 * incomplete upload. Shown to administrators on the Plugins screen and on
+	 * this plugin's own screens.
+	 *
+	 * @return void
+	 */
+	public function render_updater_missing_notice() {
+		if ( file_exists( BLT_OPTIMIZED_DIR . 'plugin-update-checker/plugin-update-checker.php' ) || ! current_user_can( 'update_plugins' ) ) {
+			return;
+		}
+
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		$id     = $screen ? (string) $screen->id : '';
+		if ( 'plugins' !== $id && false === strpos( $id, 'blt-optimized' ) ) {
+			return;
+		}
+
+		printf(
+			'<div class="notice notice-warning"><p><strong>%1$s</strong> %2$s <a href="%3$s" target="_blank" rel="noopener noreferrer">%4$s</a></p></div>',
+			esc_html__( 'BLT Optimized cannot update itself.', 'blt-optimized' ),
+			esc_html__( 'This copy is missing its update checker, so it will never be told about a new version. Install the plugin zip attached to the latest release over this copy to fix it; your settings and data are kept.', 'blt-optimized' ),
+			esc_url( 'https://github.com/S-FX-com/BLT-Optimized/releases/latest' ),
+			esc_html__( 'Open the latest release', 'blt-optimized' )
+		);
+	}
 
 	/**
 	 * User-meta key recording that the current user dismissed the hint.

@@ -1,0 +1,30 @@
+# Files left out of the installable plugin zip (see .github/scripts/build-zip.sh).
+# rsync exclude patterns: a leading slash anchors a pattern to the plugin root,
+# so nothing inside the vendored plugin-update-checker/ is dropped by accident
+# (it needs its own vendor/ directory at runtime).
+
+# Dotfiles and dot-directories, at any depth.
+.*
+
+# Documentation that is for developers, not for a client's web root.
+*.md
+
+# Development and build tooling.
+/build
+/tests
+/bin
+/node_modules
+/vendor
+/composer.json
+/composer.lock
+/package.json
+/package-lock.json
+/phpcs.xml.dist
+*.zip
+
+# CLI-only smoke test of the shared BLT family library.
+/blt-family-smoke.php
+
+# The Cloudflare Worker source. Site owners deploy it from the repository; a
+# WordPress site cannot run it, and its wrangler.toml names S-FX's own route.
+/worker

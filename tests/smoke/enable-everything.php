@@ -55,8 +55,3 @@ if ( is_wp_error( $blt_rule ) ) {
 	WP_CLI::log( '  FAIL  could not add an asset rule: ' . $blt_rule->get_error_message() );
 	WP_CLI::halt( 1 );
 }
-
-/**
- * Modules added after 1.3 switch themselves on here.
- */
-do_action( 'blt_optimized_smoke_enable_everything' );

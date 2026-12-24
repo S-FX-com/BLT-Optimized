@@ -100,10 +100,16 @@ for screen in index.php plugins.php options-general.php upload.php; do
 done
 
 section "Server-side checks"
-if wp eval-file "$here/exercise.php"; then pass "server-side exercise script"; else fail "server-side exercise script reported a failure"; fi
+# exercise.php covers the core; a module adds its own exercise-<name>.php.
+for script in "$here"/exercise*.php; do
+	if wp eval-file "$script"; then pass "$(basename "$script")"; else fail "$(basename "$script") reported a failure"; fi
+done
 
 section "Front end, every optional feature switched on"
-if wp eval-file "$here/enable-everything.php"; then pass "features switched on"; else fail "could not switch features on"; fi
+# enable-everything.php covers the speed tweaks; a module adds enable-<name>.php.
+for script in "$here"/enable-*.php; do
+	if wp eval-file "$script"; then pass "$(basename "$script")"; else fail "$(basename "$script") could not switch its features on"; fi
+done
 for path in "/" "/?p=1" "/?s=hello" "/wp-json/" "/feed/" "/wp-login.php"; do
 	status="$(curl -sS -o "$body" -w '%{http_code}' --max-time 120 "$WP_URL$path")"
 	case "$status" in

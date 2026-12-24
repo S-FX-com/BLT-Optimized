@@ -816,7 +816,9 @@ function blt_optimized_cron_schedules( $schedules ) {
 	if ( ! isset( $schedules['blt_optimized_monthly'] ) ) {
 		$schedules['blt_optimized_monthly'] = array(
 			'interval' => 30 * DAY_IN_SECONDS,
-			'display'  => __( 'Once Monthly (BLT Optimized)', 'blt-optimized' ),
+			// WordPress asks for the schedules whenever an event is scheduled, which
+			// can be before translations may load (an upgrade at plugins_loaded).
+			'display'  => did_action( 'init' ) ? __( 'Once Monthly (BLT Optimized)', 'blt-optimized' ) : 'Once Monthly (BLT Optimized)',
 		);
 	}
 	return $schedules;
